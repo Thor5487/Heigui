@@ -19,6 +19,7 @@ import com.iq200.heigui.utils.camera.CameraPositionProvider
 import com.iq200.heigui.utils.skyblock.ActionBarParser
 import com.iq200.heigui.utils.skyblock.EtherUtils
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket
+import net.minecraft.world.entity.Pose
 import net.minecraft.world.entity.PositionMoveRotation
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.*
@@ -269,14 +270,13 @@ object ZeropingTeleport : Module (
             val distance = getTpDistance(stack)
             if (distance == 0) return
 
-            // Check predicted voxels from farthest to nearest, matching the server's fallback behavior.
-            var target: Vec3? = null
-            for (prediction in EtherUtils.predictTeleportCandidates(distance, currentPos, yaw, pitch)) {
-                val resolved = resolveZptpTarget(prediction.subtract(0.0, 1.0, 0.0)) ?: continue
-                target = resolved
-                break
-            }
-            target ?: return
+            val target = EtherUtils.predictBlinkTeleport(
+                distance,
+                currentPos,
+                yaw,
+                pitch,
+                player.pose == Pose.SWIMMING
+            ) ?: return
 
 
             if (target.toBlockPos() == currentPos.toBlockPos()) return
@@ -307,49 +307,6 @@ object ZeropingTeleport : Module (
 
             else -> 0
         }
-    }
-
-    private fun resolveZptpTarget(target: Vec3): Vec3? {
-        if (isSafeZptpTarget(target)) return target
-
-        val level = mc.level ?: return null
-        val feet = target.toBlockPos()
-        val feetState = level.getBlockState(feet)
-        val feetShape = feetState.getCollisionShape(level, feet)
-
-        // Only correct an eye/feet Y mismatch. If the feet block is already empty,
-        // the failure came from another collision and must fall back to the previous voxel.
-        if (feetShape.isEmpty || feetState.block is CarpetBlock) return null
-
-        val above: Vec3 = target.add(0.0, 1.0, 0.0)
-        return if (isSafeZptpTarget(above)) above else null
-    }
-
-    private fun isSafeZptpTarget(target: Vec3): Boolean {
-        val level = mc.level ?: return false
-
-        val feet = target.toBlockPos()
-        if (!level.hasChunk(feet.x shr 4, feet.z shr 4)) return false
-
-        val below = feet.below()
-        val head = feet.above()
-        val belowState = level.getBlockState(below)
-        val belowShape = belowState.getCollisionShape(level, below)
-        val feetState = level.getBlockState(feet)
-        val headState = level.getBlockState(head)
-
-        // Only reject blocks whose collision shape extends into the player's feet block space.
-        // Air, slabs, stairs, and normal blocks are valid; walls and fences extend above 1.0.
-        val belowClear = belowShape.isEmpty || belowShape.bounds().maxY <= 1.0
-
-        val feetClear =
-            feetState.block is CarpetBlock ||
-                    feetState.getCollisionShape(level, feet).isEmpty
-
-        val headClear =
-            headState.getCollisionShape(level, head).isEmpty
-
-        return belowClear && feetClear && headClear
     }
 
     private fun isRoomAllowedZPEW(): Boolean {
@@ -402,10 +359,13 @@ object ZeropingTeleport : Module (
         if (distance == 0) return null
 
         val source = predictionOrigin(player.position())
-        val target = EtherUtils.predictTeleportCandidates(distance, source, player.yRot, player.xRot)
-            .firstNotNullOfOrNull { prediction ->
-                resolveZptpTarget(prediction.subtract(0.0, 1.0, 0.0))
-            } ?: return null
+        val target = EtherUtils.predictBlinkTeleport(
+            distance,
+            source,
+            player.yRot,
+            player.xRot,
+            player.pose == Pose.SWIMMING
+        ) ?: return null
         if (target.toBlockPos() == source.toBlockPos()) return null
 
         return doubleArrayOf(
