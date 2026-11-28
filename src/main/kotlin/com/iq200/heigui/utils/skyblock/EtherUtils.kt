@@ -4,22 +4,18 @@ import com.iq200.heigui.Heigui.mc
 import com.iq200.heigui.utils.multiply
 import com.iq200.heigui.utils.toBlockPos
 import com.iq200.heigui.utils.vec3FromRotation
-import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.BlockPos
-import net.minecraft.core.BlockPos.MutableBlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.world.entity.Pose
 import net.minecraft.world.level.block.*
 import net.minecraft.world.level.block.piston.PistonHeadBlock
 import net.minecraft.world.level.block.state.BlockState
-import net.minecraft.world.level.chunk.ChunkAccess
 import net.minecraft.world.phys.Vec3
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
-import java.util.function.Consumer
 import kotlin.math.*
 
 object EtherUtils {
@@ -29,36 +25,49 @@ object EtherUtils {
     const val DEGREES_TO_RADIAN: Double = Math.PI / 180.0
     const val EPSILON: Double = 0.001
 
-    private val validTypes: MutableSet<Class<out Block?>> = HashSet<Class<out Block?>>(
-        listOf<Class<out Block?>?>(
-            ButtonBlock::class.java, SkullBlock::class.java, DoublePlantBlock::class.java,
-            WallSkullBlock::class.java, LadderBlock::class.java, SaplingBlock::class.java,
-            FlowerBlock::class.java, StemBlock::class.java, CropBlock::class.java,
-            RailBlock::class.java, BubbleColumnBlock::class.java, SnowLayerBlock::class.java,
-            TripWireBlock::class.java, TripWireHookBlock::class.java, FireBlock::class.java,
-            AirBlock::class.java, TorchBlock::class.java, FlowerPotBlock::class.java,
-            TallFlowerBlock::class.java, TallDryGrassBlock::class.java, BushBlock::class.java,
-            SeagrassBlock::class.java, TallSeagrassBlock::class.java, SugarCaneBlock::class.java,
-            LiquidBlock::class.java, VineBlock::class.java, MushroomBlock::class.java, TallGrassBlock::class.java,
-            PistonHeadBlock::class.java, WebBlock::class.java, ShortDryGrassBlock::class.java,
-            DryVegetationBlock::class.java, SmallDripleafBlock::class.java, LeverBlock::class.java,
-            NetherWartBlock::class.java, NetherPortalBlock::class.java, RedstoneWireBlock::class.java,
-            ComparatorBlock::class.java, RedstoneTorchBlock::class.java, RepeaterBlock::class.java
-        )
-    )
+    private const val ETHERWARP_PASSABLE = 1
+    private const val ETHERWARP_BLOCKS_FEET = 2
 
-    private val invalidTypes: MutableSet<Class<out Block?>> = HashSet<Class<out Block?>>(
-        listOf<Class<out Block?>?>(
-            LadderBlock::class.java, VineBlock::class.java,
-            SkullBlock::class.java, FlowerPotBlock::class.java
-        )
-    )
+    private val etherwarpBlockFlags: IntArray by lazy {
+        IntArray(Block.BLOCK_STATE_REGISTRY.size()).apply {
+            Block.BLOCK_STATE_REGISTRY.forEach { state ->
+                val block = state.block
+                val passable = when (block) {
+                    is AirBlock,
+                    is FlowerBlock, is TallGrassBlock, is BushBlock, is TallFlowerBlock, is ShortDryGrassBlock,
+                    is TorchBlock, is RedstoneTorchBlock,
+                    is TripWireBlock,
+                    is RailBlock, is FireBlock, is VineBlock, is LiquidBlock, is SaplingBlock,
+                    is CropBlock, is StemBlock, is SeagrassBlock, is TallSeagrassBlock, is SugarCaneBlock,
+                    is MushroomBlock, is NetherWartBlock,
+                    is ComparatorBlock, is RepeaterBlock,
+                    is SmallDripleafBlock, is BigDripleafStemBlock, is DoublePlantBlock, is LeverBlock,
+                    is SnowLayerBlock, is BubbleColumnBlock, is GrowingPlantBlock, is PistonHeadBlock,
+                    is DryVegetationBlock, is ButtonBlock, is LanternBlock,
+                    is SkullBlock, is WallSkullBlock, is LadderBlock, is FlowerPotBlock, is WebBlock,
+                    is NetherPortalBlock, is RedstoneWireBlock -> true
+                    else -> false
+                }
+                val blocksFeet = block is SkullBlock || block is WallSkullBlock ||
+                    block is FlowerPotBlock || block is LadderBlock ||
+                    block is ComparatorBlock || block is RepeaterBlock
+                var flags = 0
+                if (passable) flags = flags or ETHERWARP_PASSABLE
+                if (blocksFeet) flags = flags or ETHERWARP_BLOCKS_FEET
+                this[Block.getId(state)] = flags
+            }
+        }
+    }
 
-    private val aboveTypes: MutableSet<Class<out Block?>> = HashSet<Class<out Block?>>(
-        listOf<Class<out Block?>?>(
-            FenceBlock::class.java, FenceGateBlock::class.java, WallBlock::class.java
-        )
-    )
+    private fun etherwarpFlags(state: BlockState): Int = etherwarpBlockFlags[Block.getId(state)]
+
+    private fun isEtherwarpClear(state: BlockState): Boolean {
+        val block = state.block
+        if (block is SignBlock || block is BannerBlock || block is WallBannerBlock || block is TripWireHookBlock) {
+            return true
+        }
+        return etherwarpFlags(state) and (ETHERWARP_PASSABLE or ETHERWARP_BLOCKS_FEET) == ETHERWARP_PASSABLE
+    }
 
     // teleport
     private const val STEPS: Double = 1000.0
@@ -90,39 +99,6 @@ object EtherUtils {
         )
     )
 
-    private val validEtherwarpSpaceIds = BitSet(0)
-    private val invalidEtherwarpSpaceIds = BitSet(0)
-    private val aboveEtherwarpIds = BitSet(0)
-
-    init {
-        initIDs()
-    }
-
-    fun initIDs() {
-        BuiltInRegistries.BLOCK.forEach(Consumer { block: Block? ->
-            val blockId = Block.getId(block!!.defaultBlockState())
-            for (type in validTypes) {
-                if (type.isInstance(block)) {
-                    validEtherwarpSpaceIds.set(blockId)
-                    break
-                }
-            }
-
-            for (type in invalidTypes) {
-                if (type.isInstance(block)) {
-                    invalidEtherwarpSpaceIds.set(blockId)
-                    break
-                }
-            }
-            for (type in aboveTypes) {
-                if (type.isInstance(block)) {
-                    aboveEtherwarpIds.set(blockId)
-                    break
-                }
-            }
-        })
-    }
-
     fun getYawAndPitch(dx: Double, dy: Double, dz: Double): FloatArray {
         val horizontalDistance = sqrt(dx * dx + dz * dz)
 
@@ -142,324 +118,94 @@ object EtherUtils {
         return getYawAndPitch(dx, dy, dz)
     }
 
-    fun fastGetEtherFromOrigin(start: Vec3, yaw: Float, pitch: Float, dist: Int): BlockPos? {
-        return fastGetEtherFromOrigin(start, yaw, pitch, dist, false)
-    }
-
-    fun fastGetEtherFromOrigin(start: Vec3, yaw: Float, pitch: Float, dist: Int, fullOnly: Boolean): BlockPos? {
-        if (Minecraft.getInstance().player == null || Minecraft.getInstance().level == null) return null
-        val end = Vec3.directionFromRotation(pitch, yaw).scale(dist.toDouble()).add(start)
-        val world: ClientLevel = Minecraft.getInstance().level!!
-
-        val direction = end.subtract(start)
-
-        val step = IntArray(3)
-        for (i in 0..2) {
-            step[i] = sign(getCoord(direction, i)).toInt()
-        }
-
-        val invDirection = DoubleArray(3)
-        for (i in 0..2) {
-            val d = getCoord(direction, i)
-            invDirection[i] = if (d != 0.0) (1.0 / d) else Double.Companion.MAX_VALUE
-        }
-
-        val tDelta = DoubleArray(3)
-        for (i in 0..2) {
-            tDelta[i] = invDirection[i] * step[i]
-        }
-
-        val currentPos = IntArray(3)
-        val endPos = IntArray(3)
-        for (i in 0..2) {
-            currentPos[i] = floor(getCoord(start, i)).toInt()
-            endPos[i] = floor(getCoord(end, i)).toInt()
-        }
-
-        val tMax = DoubleArray(3)
-        for (i in 0..2) {
-            val startCoord = getCoord(start, i)
-            tMax[i] = abs((floor(startCoord) + max(step[i], 0) - startCoord) * invDirection[i])
-        }
-
-        val pos = MutableBlockPos()
-        repeat(1000) {
-            pos.set(currentPos[0], currentPos[1], currentPos[2])
-
-            if (!Minecraft.getInstance().level!!.hasChunk(pos.x shr 4, pos.z shr 4)) return null
-            val chunk = world.getChunk(pos)
-
-            val blockState = chunk.getBlockState(pos)
-            val currentBlock = blockState.block
-            val currentBlockId = Block.getId(currentBlock.defaultBlockState())
-
-            if (aboveEtherwarpIds.get(currentBlockId)) {
-                pos.set(pos.x, pos.y + 1, pos.z)
-            }
-
-            if (!validEtherwarpSpaceIds.get(currentBlockId)) {
-                val footBlockId = Block.getId(
-                    chunk.getBlockState(
-                        BlockPos(
-                            pos.x,
-                            pos.y + 1,
-                            pos.z
-                        )
-                    )
-                        .block.defaultBlockState()
-                )
-                if (!validEtherwarpSpaceIds.get(footBlockId) || invalidEtherwarpSpaceIds.get(footBlockId) || (fullOnly && !blockState.isCollisionShapeFullBlock(
-                        Minecraft.getInstance().level!!,
-                        pos
-                    ))
-                ) return null
-
-                val headBlockId = Block.getId(
-                    chunk.getBlockState(
-                        BlockPos(
-                            pos.getX(),
-                            pos.getY() + 2,
-                            pos.getZ()
-                        )
-                    )
-                        .getBlock().defaultBlockState()
-                )
-                if (!validEtherwarpSpaceIds.get(headBlockId) || invalidEtherwarpSpaceIds.get(headBlockId)) return null
-
-                return pos
-            }
-
-            if (currentPos[0] == endPos[0] && currentPos[1] == endPos[1] && currentPos[2] == endPos[2]) {
-                return null
-            }
-            val minIndex: Int = if (tMax[0] <= tMax[1]) {
-                if (tMax[0] <= tMax[2]) 0 else 2
-            } else {
-                if (tMax[1] <= tMax[2]) 1 else 2
-            }
-
-            tMax[minIndex] += tDelta[minIndex]
-            currentPos[minIndex] += step[minIndex]
-        }
-
-        return null
+    /** Bukkit-style direction used by ZPBW instead of Minecraft's float sine table. */
+    private fun etherwarpDirection(yaw: Float, pitch: Float): Vec3 {
+        val y = Math.toRadians(yaw.toDouble())
+        val p = Math.toRadians(pitch.toDouble())
+        val horizontal = cos(p)
+        return Vec3(-sin(y) * horizontal, -sin(p), cos(y) * horizontal)
     }
 
     fun getEtherPosFromOrigin(origin: Vec3, yaw: Float, pitch: Float, dist: Int): Pair<BlockPos?, Boolean> {
-        if (mc.player == null) return Pair(null, false)
-
-        val endPos = Vec3.directionFromRotation(pitch, yaw).scale(dist.toDouble()).add(origin)
-        return traverseVoxels(origin, endPos)
+        val end = origin.add(etherwarpDirection(yaw, pitch).scale(dist.toDouble()))
+        return traceEtherwarp(origin, end)
     }
 
     fun getEtherPosFromOrigin(origin: Vec3, distance: Int): Pair<BlockPos?, Boolean> {
-        if (mc.player == null) return Pair(null, false)
-
-        val endPos = mc.player!!.lookAngle.scale(distance.toDouble()).add(origin)
-        return traverseVoxels(origin, endPos)
+        val player = mc.player ?: return Pair(null, false)
+        val end = origin.add(etherwarpDirection(player.yRot, player.xRot).scale(distance.toDouble()))
+        return traceEtherwarp(origin, end)
     }
 
-    private fun getCoord(vec: Vec3, i: Int): Double {
-        return when (i) {
-            0 -> vec.x
-            1 -> vec.y
-            2 -> vec.z
-            else -> 0.0
-        }
-    }
-
-    private fun traverseVoxels(start: Vec3, end: Vec3): Pair<BlockPos?, Boolean> {
-        if (mc.level == null) return Pair(null, false)
-        val world: ClientLevel = mc.level!!
-
-        val direction = end.subtract(start)
-
-        val step = IntArray(3)
-        for (i in 0..2) {
-            step[i] = sign(getCoord(direction, i)).toInt()
+    /**
+     * ZPBW's Etherwarp DDA and destination-clearance rules. The returned block is
+     * directly below the landing feet so existing callers can keep adding 1.05 Y.
+     */
+    private fun traceEtherwarp(start: Vec3, end: Vec3): Pair<BlockPos?, Boolean> {
+        val level = mc.level ?: return Pair(null, false)
+        if (!listOf(start.x, start.y, start.z, end.x, end.y, end.z).all(Double::isFinite)) {
+            return Pair(null, false)
         }
 
-        val invDirection = DoubleArray(3)
-        for (i in 0..2) {
-            val d = getCoord(direction, i)
-            invDirection[i] = if (d != 0.0) (1.0 / d) else Double.Companion.MAX_VALUE
-        }
+        var x = floor(start.x).toInt()
+        var y = floor(start.y).toInt()
+        var z = floor(start.z).toInt()
+        val endX = floor(end.x).toInt()
+        val endY = floor(end.y).toInt()
+        val endZ = floor(end.z).toInt()
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dz = end.z - start.z
+        val stepX = sign(dx).toInt()
+        val stepY = sign(dy).toInt()
+        val stepZ = sign(dz).toInt()
 
-        val tDelta = DoubleArray(3)
-        for (i in 0..2) {
-            tDelta[i] = invDirection[i] * step[i]
-        }
+        val deltaX = if (stepX == 0) Double.POSITIVE_INFINITY else abs(1.0 / dx)
+        val deltaY = if (stepY == 0) Double.POSITIVE_INFINITY else abs(1.0 / dy)
+        val deltaZ = if (stepZ == 0) Double.POSITIVE_INFINITY else abs(1.0 / dz)
+        var maxX = if (stepX == 0) Double.POSITIVE_INFINITY
+            else abs((x + max(stepX, 0) - start.x) * (1.0 / dx))
+        var maxY = if (stepY == 0) Double.POSITIVE_INFINITY
+            else abs((y + max(stepY, 0) - start.y) * (1.0 / dy))
+        var maxZ = if (stepZ == 0) Double.POSITIVE_INFINITY
+            else abs((z + max(stepZ, 0) - start.z) * (1.0 / dz))
 
-        val currentPos = IntArray(3)
-        val endPos = IntArray(3)
-        for (i in 0..2) {
-            currentPos[i] = floor(getCoord(start, i)).toInt()
-            endPos[i] = floor(getCoord(end, i)).toInt()
-        }
+        repeat(192) {
+            if (!level.hasChunk(x shr 4, z shr 4)) return Pair(null, false)
+            val pos = BlockPos(x, y, z)
+            val state = level.getChunk(x shr 4, z shr 4).getBlockState(pos)
 
-        val tMax = DoubleArray(3)
-        for (i in 0..2) {
-            val startCoord = getCoord(start, i)
-            tMax[i] = abs((floor(startCoord) + max(step[i], 0) - startCoord) * invDirection[i])
-        }
-
-        val pos = MutableBlockPos()
-
-        repeat(1000) {
-            pos.set(currentPos[0], currentPos[1], currentPos[2])
-
-            if (!Minecraft.getInstance().level!!.hasChunk(pos.x shr 4, pos.z shr 4)) return Pair(null, false)
-            val chunk = world.getChunk(pos)
-
-            val blockState = chunk.getBlockState(pos)
-            val currentBlock = blockState.getBlock()
-            val currentBlockId = Block.getId(currentBlock.defaultBlockState())
-
-            if (aboveEtherwarpIds.get(currentBlockId)) {
-                pos.set(pos.x, pos.y + 1, pos.z)
+            if (etherwarpFlags(state) and ETHERWARP_PASSABLE == 0) {
+                val collisionTop = state.getCollisionShape(level, pos).max(Direction.Axis.Y)
+                val landingFeetY = y + max(1, ceil(collisionTop).toInt())
+                val feet = level.getBlockState(BlockPos(x, landingFeetY, z))
+                val head = level.getBlockState(BlockPos(x, landingFeetY + 1, z))
+                val target = BlockPos(x, landingFeetY - 1, z)
+                return Pair(target, isEtherwarpClear(feet) && isEtherwarpClear(head))
             }
 
-            if (!validEtherwarpSpaceIds.get(currentBlockId)) {
-                val footPos = BlockPos(
-                    pos.x,
-                    pos.y + 1,
-                    pos.z
-                )
+            if (x == endX && y == endY && z == endZ) return Pair(null, false)
 
-                val footState = chunk.getBlockState(footPos)
-                val footBlock = footState.block
-                val footBlockId = Block.getId(footBlock.defaultBlockState())
-
-                if (!validEtherwarpSpaceIds.get(footBlockId) || invalidEtherwarpSpaceIds.get(footBlockId)) return Pair(
-                    pos,
-                    false
-                )
-
-                val headPos = BlockPos(
-                    pos.x,
-                    pos.y + 2,
-                    pos.z
-                )
-
-                val headState = chunk.getBlockState(headPos)
-                val headBlock = headState.block
-                val headBlockId = Block.getId(headBlock.defaultBlockState())
-
-                if (!validEtherwarpSpaceIds.get(headBlockId) || invalidEtherwarpSpaceIds.get(headBlockId)) return Pair(
-                    pos,
-                    false
-                )
-
-                return Pair(pos, true)
+            when {
+                maxX <= maxY && maxX <= maxZ -> {
+                    maxX += deltaX
+                    x += stepX
+                }
+                maxY <= maxZ -> {
+                    maxY += deltaY
+                    y += stepY
+                }
+                else -> {
+                    maxZ += deltaZ
+                    z += stepZ
+                }
             }
-
-            if (currentPos.contentEquals(endPos)) {
-                return Pair(null, false)
-            }
-
-            val minIndex: Int
-            if (tMax[0] <= tMax[1]) {
-                minIndex = if (tMax[0] <= tMax[2]) 0 else 2
-            } else {
-                minIndex = if (tMax[1] <= tMax[2]) 1 else 2
-            }
-
-            tMax[minIndex] += tDelta[minIndex]
-            currentPos[minIndex] += step[minIndex]
         }
 
         return Pair(null, false)
     }
 
-    private fun getBlockId(pos: BlockPos, chunk: ChunkAccess): Int {
-        return Block.getId(chunk.getBlockState(pos).block.defaultBlockState())
-    }
 
-    fun isValidEtherwarpPosition(pos: BlockPos): Boolean {
-        if (Minecraft.getInstance().level == null) return false
-        val chunk = Minecraft.getInstance().level!!.getChunk(pos)
-
-        if (validEtherwarpSpaceIds.get(getBlockId(pos, chunk))) return false
-
-        val footBlockId = getBlockId(pos.above(1), chunk)
-        if (!validEtherwarpSpaceIds.get(footBlockId) || invalidEtherwarpSpaceIds.get(footBlockId)) return false
-
-        val headBlockId = getBlockId(pos.above(2), chunk)
-        return validEtherwarpSpaceIds.get(headBlockId) && !invalidEtherwarpSpaceIds.get(headBlockId)
-    }
-
-    fun rayTraceBlock(maxDistance: Int, yaw: Float, pitch: Float, playerEyePos: Vec3): Vec3? {
-        val roundedYaw = round(yaw.toDouble(), 14) * DEGREES_TO_RADIAN
-        val roundedPitch = round(pitch.toDouble(), 14) * DEGREES_TO_RADIAN
-
-        val cosPitch = cos(roundedPitch)
-        val dx = -cosPitch * sin(roundedYaw)
-        val dy = -sin(roundedPitch)
-        val dz = cosPitch * cos(roundedYaw)
-
-        var x = floor(playerEyePos.x()).toInt()
-        var y = floor(playerEyePos.y()).toInt()
-        var z = floor(playerEyePos.z()).toInt()
-
-        val stepX = if (dx < 0) -1 else 1
-        val stepY = if (dy < 0) -1 else 1
-        val stepZ = if (dz < 0) -1 else 1
-
-        val tDeltaX = abs(1.0 / dx)
-        val tDeltaY = abs(1.0 / dy)
-        val tDeltaZ = abs(1.0 / dz)
-
-        var tMaxX = (if (dx < 0) playerEyePos.x() - x else x + 1 - playerEyePos.x()) * tDeltaX
-        var tMaxY = (if (dy < 0) playerEyePos.y() - y else y + 1 - playerEyePos.y()) * tDeltaY
-        var tMaxZ = (if (dz < 0) playerEyePos.z() - z else z + 1 - playerEyePos.z()) * tDeltaZ
-
-        if (!isAir(BlockPos(x, y, z))) {
-            return Vec3(playerEyePos.x(), playerEyePos.y(), playerEyePos.z())
-        }
-
-        var i = 0
-        while (i < maxDistance) {
-            i++
-
-            val c = min(tMaxX, min(tMaxY, tMaxZ))
-
-            val hitX = ((playerEyePos.x() + dx * c) * 1e10).roundToInt() * 1e-10
-            val hitY = ((playerEyePos.y() + dy * c) * 1e10).roundToInt() * 1e-10
-            val hitZ = ((playerEyePos.z() + dz * c) * 1e10).roundToInt() * 1e-10
-
-            if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-                x += stepX
-                tMaxX += tDeltaX
-            } else if (tMaxY < tMaxZ) {
-                y += stepY
-                tMaxY += tDeltaY
-            } else {
-                z += stepZ
-                tMaxZ += tDeltaZ
-            }
-
-            if (!isAir(BlockPos(x, y, z))) {
-                return Vec3(hitX, hitY, hitZ)
-            }
-        }
-
-        return null
-    }
-
-    private fun isAir(pos: BlockPos): Boolean {
-        if (Minecraft.getInstance().level == null
-            || !Minecraft.getInstance().level!!.hasChunk(pos.x shr 4, pos.z shr 4)
-        ) return true
-        val block = Minecraft.getInstance().level!!.getBlockState(pos).block
-        val currentBlockId = Block.getId(block.defaultBlockState())
-        // ChatUtils.chat(block.getName() + " : " + bl);
-        return validEtherwarpSpaceIds.get(currentBlockId)
-    }
-
-    private fun round(value: Double, places: Int): Double {
-        val scale = 10.0.pow(places.toDouble())
-        return (value * scale).roundToInt() / scale
-    }
 
     fun predictTeleport(distance: Int, start: Vec3, yaw: Float, pitch: Float): Vec3? {
         return predictTeleportCandidates(distance, start, yaw, pitch).firstOrNull()

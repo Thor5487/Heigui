@@ -39,17 +39,14 @@ object ZeropingTeleport : Module (
 ), CameraPositionProvider {
 
     private val etherwarpEnabled by BooleanSetting("Etherwarp", true, "Predict Etherwarp teleports")
+    //#if PRIVATE
     private val etherwarpType by SelectorSetting(
         name = "Etherwarp Type",
         default = "ZPCM",
-        options = listOf(
-            "ZPCM",
-            //#if PRIVATE
-            "ZPBW"
-            //#endif
-        ),
+        options = listOf("ZPCM", "ZPBW"),
         desc = "Select whether Etherwarp uses camera prediction or Blinkwarp."
     ).withDependency { etherwarpEnabled }
+    //#endif
     private val instantTransmissionEnabled by BooleanSetting("Instant Transmission", true, "Predict AOTE/AOTV Instant Transmission teleports")
     private val witherImpactEnabled by BooleanSetting("Wither Impact", false, "Predict Wither Impact teleports")
     private val manaCheckEnabled by BooleanSetting("Mana Check", true, "Only predict teleports when you have enough mana")
@@ -254,7 +251,10 @@ object ZeropingTeleport : Module (
         val eyePos = currentPos.add(0.0, EtherUtils.getEyeHeight().toDouble(), 0.0)
 
         if (sneaking && stack.isEtherwarpItem()) {
-            if (!etherwarpEnabled || etherwarpType != 0) return
+            if (!etherwarpEnabled) return
+            //#if PRIVATE
+            if (etherwarpType != 0) return
+            //#endif
             val ether = EtherUtils.getEtherPosFromOrigin(eyePos, yaw, pitch, 57 + stack.getTunerDistance())
             val targetBlock = ether.first ?: return
             if (!ether.second) return
