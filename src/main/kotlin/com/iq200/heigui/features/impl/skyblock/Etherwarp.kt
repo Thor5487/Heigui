@@ -1,9 +1,11 @@
 package com.iq200.heigui.features.impl.skyblock
 
+import com.iq200.heigui.clickgui.settings.Setting.Companion.withDependency
 import com.iq200.heigui.clickgui.settings.impl.BooleanSetting
 import com.iq200.heigui.clickgui.settings.impl.ColorSetting
 import com.iq200.heigui.clickgui.settings.impl.SelectorSetting
 import com.iq200.heigui.events.RenderEvent
+import com.iq200.heigui.events.WorldEvent
 import com.iq200.heigui.events.core.on
 import com.iq200.heigui.events.core.onReceive
 import com.iq200.heigui.features.Category
@@ -31,6 +33,8 @@ object Etherwarp : Module(
     private const val BASE_DISTANCE = 57
     private const val ETHERWARP_VOLUME = 1f
     private const val ETHERWARP_PITCH = 0.53968257f
+    private const val ZERO_PING_SOUND_TIMEOUT_MS = 2_500L
+    private const val MAX_PENDING_ZERO_PING_SOUNDS = 8
 
     private val RENDER_STYLES = listOf("Filled", "Outline", "Both")
     private val ETHERWARP_SWORDS = setOf("ASPECT_OF_THE_END", "ASPECT_OF_THE_VOID")
@@ -72,6 +76,12 @@ object Etherwarp : Module(
         "Etherwarp Sound",
         "entity.experience_orb.pickup"
     ) { customSound }
+    private val zeroPingSound by BooleanSetting(
+        "Zero Ping Sound",
+        false,
+        desc = "Plays the selected Etherwarp sound as soon as a zero-ping prediction is accepted."
+    ).withDependency { customSound }
+    private val pendingZeroPingSounds = ArrayDeque<Long>()
 
     init {
         on<RenderEvent.Extract> {
@@ -106,12 +116,60 @@ object Etherwarp : Module(
         }
 
         onReceive<ClientboundSoundPacket> {
-            if (!customSound || sound.value() != SoundEvents.ENDER_DRAGON_HURT ||
+            if (sound.value() != SoundEvents.ENDER_DRAGON_HURT ||
                 volume != ETHERWARP_VOLUME || pitch != ETHERWARP_PITCH
             ) return@onReceive
 
+            prunePendingZeroPingSounds()
+            if (pendingZeroPingSounds.isNotEmpty()) {
+                pendingZeroPingSounds.removeFirst()
+                it.cancel()
+                return@onReceive
+            }
+
+            if (!customSound) return@onReceive
+            if (zeroPingSound && ZeropingTeleport.managedZpbwHandlesEtherwarpSound()) return@onReceive
+
             playSoundSettings(soundSettings())
             it.cancel()
+        }
+
+        on<WorldEvent.Load> {
+            pendingZeroPingSounds.clear()
+        }
+    }
+
+    internal data class ZeroPingSoundConfig(
+        val enabled: Boolean,
+        val soundId: String,
+        val volume: Float,
+        val pitch: Float
+    )
+
+    internal fun zeroPingSoundConfig(): ZeroPingSoundConfig {
+        val (soundId, volume, pitch) = soundSettings()
+        return ZeroPingSoundConfig(
+            enabled = enabled && customSound && zeroPingSound,
+            soundId = "minecraft:$soundId",
+            volume = volume,
+            pitch = pitch
+        )
+    }
+
+    internal fun playZeroPingSound() {
+        if (!enabled || !customSound || !zeroPingSound) return
+
+        playSoundSettings(soundSettings())
+        prunePendingZeroPingSounds()
+        if (pendingZeroPingSounds.size == MAX_PENDING_ZERO_PING_SOUNDS) {
+            pendingZeroPingSounds.removeFirst()
+        }
+        pendingZeroPingSounds.addLast(System.currentTimeMillis())
+    }
+
+    private fun prunePendingZeroPingSounds(now: Long = System.currentTimeMillis()) {
+        while (pendingZeroPingSounds.firstOrNull()?.let { now - it > ZERO_PING_SOUND_TIMEOUT_MS } == true) {
+            pendingZeroPingSounds.removeFirst()
         }
     }
 

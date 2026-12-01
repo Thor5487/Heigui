@@ -20,7 +20,6 @@ import com.iq200.heigui.utils.sendCommand
 import com.iq200.heigui.utils.skyblock.dungeon.DungeonUtils
 import com.iq200.heigui.utils.skyblock.dungeon.M7Phases
 import net.minecraft.core.BlockPos
-import net.minecraft.world.InteractionHand
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.phys.AABB
@@ -125,19 +124,15 @@ object SimonSays : Module(
 
                 if (!firstClickClock.hasTimePassed()) return@on
                 firstClickClock.update()
-                val player = mc.player ?: return@on
-                mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, hitResult)
-                player.swing(InteractionHand.MAIN_HAND, player.mainHandItem.interactAnimation, false)
+                mc.startUseItem()
                 serverResponded = false
                 return@on
             }
 
 
             triggerBotClock.update()
-            val player = mc.player ?: return@on
-            mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, hitResult)
+            mc.startUseItem()
             serverResponded = false
-            player.swing(InteractionHand.MAIN_HAND, player.mainHandItem.interactAnimation, false)
         }
 
         on<PlayerInputEvent.Attack> {

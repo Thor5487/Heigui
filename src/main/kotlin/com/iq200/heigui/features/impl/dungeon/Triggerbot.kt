@@ -11,7 +11,6 @@ import com.iq200.heigui.utils.itemId
 import com.iq200.heigui.utils.skyblock.dungeon.DungeonUtils
 import com.iq200.heigui.utils.skyblock.dungeon.ScanUtils
 import net.minecraft.core.BlockPos
-import net.minecraft.world.InteractionHand
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
@@ -41,10 +40,10 @@ object Triggerbot : Module (
     private val lever by BooleanSetting("Lever", false, "lever triggerbot")
     private val chest by BooleanSetting("Chest", false, "chest triggerbot")
     private val skull by BooleanSetting("Skull", false, "skull triggerbot")
-    private val disableOnAotv by BooleanSetting(
-        "Disable on AOTV",
+    private val disableOnTriggerAotvAbilities by BooleanSetting(
+        "AOTV Ability Guard",
         false,
-        "Prevents Triggerbot from clicking while holding an Aspect of the Void"
+        "Prevents Triggerbot from activating an Aspect of the Void ability instead of the targeted secret"
     )
     private val cd by NumberSetting("CD for Click", 200, 50, 1000, 10, "CD between clicking same block")
 
@@ -79,8 +78,6 @@ object Triggerbot : Module (
     }
 
     fun handleTriggerBot(hitResult: BlockHitResult) {
-        if (disableOnAotv && mc.player?.mainHandItem?.itemId == AOTV_ID) return
-
         val pos = hitResult.blockPos
 
         if (blacklistedRegions.any{pos in it}) return
@@ -92,16 +89,22 @@ object Triggerbot : Module (
         val level = mc.level ?: return
         val block = level.getBlockState(pos).block
 
-        var shouldClick = false
+        val isChest = block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST
+        val isLever = block == Blocks.LEVER
+        val isSecretSkull = DungeonUtils.isSecretSkull(pos)
 
-        if (chest && (block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST)) shouldClick = true
-        else if (lever && block == Blocks.LEVER) shouldClick = true
-        else if (skull && DungeonUtils.isSecretSkull(pos)) shouldClick = true
+        val shouldClick = (chest && isChest) || (lever && isLever) || (skull && isSecretSkull)
 
         if (!shouldClick) return
         if (isDisabledRoom(pos)) return
 
-        doClick(hitResult)
+        val player = mc.player ?: return
+        if (disableOnTriggerAotvAbilities && player.mainHandItem.itemId == AOTV_ID) {
+            if ((isChest || isLever) && player.isShiftKeyDown) return
+            if (isSecretSkull && !player.isShiftKeyDown) return
+        }
+
+        doClick()
 
         clickedBlocks[pos] = now
     }
@@ -131,11 +134,8 @@ object Triggerbot : Module (
         clickedBlocks.clear()
     }
 
-    fun doClick(hitResult : BlockHitResult) {
-        val player = mc.player ?: return
-        val gameMode = mc.gameMode ?: return
-        gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hitResult)
-        player.swing(InteractionHand.MAIN_HAND, player.mainHandItem.interactAnimation, false)
+    fun doClick() {
+        mc.startUseItem()
     }
 
     private const val AOTV_ID = "ASPECT_OF_THE_VOID"

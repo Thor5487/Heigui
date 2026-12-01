@@ -204,6 +204,10 @@ dependencies {
     }
     compileOnly("maven.modrinth:noammaddons:${property("noammaddons_version")}")
 
+    // Keep the managed API visible to IntelliJ even when the imported Gradle model uses
+    // the default Public variant. Only Private builds bundle the JAR below.
+    compileOnly(files(managedZpbwJar))
+
     if (isPrivateBuild) {
         if (!managedZpbwJar.isFile) {
             throw GradleException(

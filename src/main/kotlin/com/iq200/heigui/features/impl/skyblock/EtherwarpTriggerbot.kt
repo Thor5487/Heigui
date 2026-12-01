@@ -12,7 +12,6 @@ import com.iq200.heigui.features.Category
 import com.iq200.heigui.features.Module
 import com.iq200.heigui.utils.Color.Companion.withAlpha
 import com.iq200.heigui.utils.Colors
-import com.iq200.heigui.utils.PlayerUtils
 import com.iq200.heigui.utils.getTunerDistance
 import com.iq200.heigui.utils.isEtherwarpItem
 import com.iq200.heigui.utils.itemId
@@ -120,7 +119,7 @@ object EtherwarpTriggerbot : Module(
 
             if (triggeredTarget == target) return@on
             triggeredTarget = target.immutable()
-            PlayerUtils.rightClick()
+            mc.startUseItem()
         }
 
         on<WorldEvent.Load> {

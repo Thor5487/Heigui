@@ -27,6 +27,10 @@ import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.EntityHitResult
 import net.minecraft.world.phys.Vec3
 //#if PRIVATE
+import com.hawkslol.zpbw.api.HeiguiZpbwApi
+import com.hawkslol.zpbw.api.HeiguiZpbwSettings
+import com.hawkslol.zpbw.overlay.EtherwarpOptions
+import com.hawkslol.zpbw.overlay.EtherwarpSoundTiming
 import java.lang.reflect.Method
 //#endif
 
@@ -259,7 +263,13 @@ object ZeropingTeleport : Module (
             val targetBlock = ether.first ?: return
             if (!ether.second) return
 
-            submitZpcmPrediction(currentPos, Vec3(targetBlock.x + 0.5, targetBlock.y + 1.05, targetBlock.z + 0.5), 3)
+            if (submitZpcmPrediction(
+                    currentPos,
+                    Vec3(targetBlock.x + 0.5, targetBlock.y + 1.05, targetBlock.z + 0.5),
+                    3
+                )) {
+                Etherwarp.playZeroPingSound()
+            }
         } else if (!sneaking) {
             val wimp = isWitherImpactItem(stack)
             if (wimp && !witherImpactEnabled) return
@@ -414,6 +424,14 @@ object ZeropingTeleport : Module (
         //#endif
     }
 
+    internal fun managedZpbwHandlesEtherwarpSound(): Boolean {
+        //#if PRIVATE
+        return usesZpbw() && zpbwActive && lastAppliedZpbwSettings?.zeroPingSound?.enabled == true
+        //#else
+        //$return false
+        //#endif
+    }
+
     //#if PRIVATE
     private fun usesZpbw(): Boolean = etherwarpEnabled && etherwarpType == 1
     private fun showZpbwSettings(): Boolean = usesZpbw() && zpbwSettingsDropdown
@@ -435,7 +453,8 @@ object ZeropingTeleport : Module (
             chainMaximum = chainMaximum,
             smoothLandings = smoothLandings,
             serverLagCompensation = serverLagCompensation,
-            failureNotification = failureNotification
+            failureNotification = failureNotification,
+            zeroPingSound = Etherwarp.zeroPingSoundConfig()
         )
         if (!force && zpbwActive && settings == lastAppliedZpbwSettings) return
         if (ZpbwManagedBridge.apply(settings)) {
@@ -451,13 +470,13 @@ object ZeropingTeleport : Module (
         val chainMaximum: Int,
         val smoothLandings: Boolean,
         val serverLagCompensation: Boolean,
-        val failureNotification: Boolean
+        val failureNotification: Boolean,
+        val zeroPingSound: Etherwarp.ZeroPingSoundConfig
     )
 
     private object ZpbwManagedBridge {
         private const val API_CLASS = "com.hawkslol.zpbw.api.HeiguiZpbwApi"
         private const val LOOKUP_RETRY_NANOS = 1_000_000_000L
-        private var configureMethod: Method? = null
         private var disableMethod: Method? = null
         private var prepareExternalTeleportMethod: Method? = null
         private var sharedOriginMethod: Method? = null
@@ -466,28 +485,26 @@ object ZeropingTeleport : Module (
         private var nextLookupAtNanos = 0L
 
         fun apply(settings: ManagedZpbwSettings): Boolean {
-            val method = configureMethod ?: findMethod(
-                "configureCore",
-                Boolean::class.javaPrimitiveType!!,
-                Boolean::class.javaPrimitiveType!!,
-                Int::class.javaPrimitiveType!!,
-                Int::class.javaPrimitiveType!!,
-                Boolean::class.javaPrimitiveType!!,
-                Boolean::class.javaPrimitiveType!!,
-                Boolean::class.javaPrimitiveType!!
-            )?.also { configureMethod = it } ?: return false
-
             return runCatching {
-                method.invoke(
-                    null,
-                    true,
-                    settings.noSneakDelay,
-                    settings.timeoutTicks,
-                    settings.chainMaximum,
-                    settings.smoothLandings,
-                    settings.serverLagCompensation,
-                    settings.failureNotification
-                ) == true
+                HeiguiZpbwApi.applySettings(
+                    HeiguiZpbwSettings(
+                        enabled = true,
+                        noSneakDelay = settings.noSneakDelay,
+                        timeoutTicks = settings.timeoutTicks,
+                        chainMax = settings.chainMaximum,
+                        etherwarpOverlay = EtherwarpOptions(
+                            customSound = settings.zeroPingSound.enabled,
+                            soundTiming = EtherwarpSoundTiming.BLINKWARP,
+                            soundId = settings.zeroPingSound.soundId,
+                            soundVolume = settings.zeroPingSound.volume,
+                            soundPitch = settings.zeroPingSound.pitch,
+                            soundOnFailedWarps = true
+                        ),
+                        smoothLandings = settings.smoothLandings,
+                        experimentalRepairs = settings.serverLagCompensation,
+                        failureNotification = settings.failureNotification
+                    )
+                )
             }.getOrDefault(false)
         }
 
