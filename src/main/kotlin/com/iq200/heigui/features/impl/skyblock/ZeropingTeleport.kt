@@ -54,6 +54,11 @@ object ZeropingTeleport : Module (
     private val instantTransmissionEnabled by BooleanSetting("Instant Transmission", true, "Predict AOTE/AOTV Instant Transmission teleports")
     private val witherImpactEnabled by BooleanSetting("Wither Impact", false, "Predict Wither Impact teleports")
     private val manaCheckEnabled by BooleanSetting("Mana Check", true, "Only predict teleports when you have enough mana")
+    private val pauseZpcmOnServerLag by BooleanSetting(
+        "ZPCM Lag Guard",
+        false,
+        "Pauses new ZPCM predictions when server Ping packets stall."
+    )
     private val timeOutMs by NumberSetting("Timeout", 500, 100, 1000, 50, unit = "ms", desc = "Time before an unconfirmed teleport prediction times out")
 
     //#if PRIVATE
@@ -96,6 +101,7 @@ object ZeropingTeleport : Module (
 
     private data class PassiveZpcmPrediction(val ability: Int, val source: Vec3, val target: Vec3)
 
+    private val serverPingGap = ZpcmServerPingGap()
     private var renderPos: Vec3? = null
     private val zpcmSent = mutableListOf<PassiveZpcmPrediction>()
     private var lastZpcmPredictionAt = 0L
@@ -118,6 +124,10 @@ object ZeropingTeleport : Module (
     )
 
     init {
+        on<TickEvent.Server> {
+            serverPingGap.recordPing()
+        }
+
         on<TickEvent.Start> {
             //#if PRIVATE
             applyZpbwSettings()
@@ -164,9 +174,17 @@ object ZeropingTeleport : Module (
         }
 
         on<WorldEvent.Load> {
+            serverPingGap.reset()
+            clearZpcm()
+        }
+
+        on<WorldEvent.Unload> {
+            serverPingGap.reset()
             clearZpcm()
         }
     }
+
+    private fun isZpcmPausedForLag(): Boolean = pauseZpcmOnServerLag && serverPingGap.isStalled()
 
     private fun handleZpcm(newPos : PositionMoveRotation) {
         if (zpcmSent.isEmpty()) {
@@ -190,6 +208,7 @@ object ZeropingTeleport : Module (
     }
 
     private fun submitZpcmPrediction(source: Vec3, target: Vec3, ability: Int): Boolean {
+        if (isZpcmPausedForLag()) return false
         //#if PRIVATE
         if (usesZpbw() && ZpbwManagedBridge.ownsPacketChain()) {
             if (!ZpbwManagedBridge.prepareExternalTeleport(source, target)) return false
@@ -350,7 +369,7 @@ object ZeropingTeleport : Module (
      */
     internal fun predictManagedTeleport(): DoubleArray? {
         //#if PRIVATE
-        if (!enabled || !usesZpbw() || !isRoomAllowed()) return null
+        if (!enabled || !usesZpbw() || !isRoomAllowed() || isZpcmPausedForLag()) return null
         val player = mc.player ?: return null
         val level = mc.level ?: return null
         val stack = player.mainHandItem
@@ -567,6 +586,7 @@ object ZeropingTeleport : Module (
     }
 
     override fun onDisable() {
+        serverPingGap.reset()
         clearZpcm()
         //#if PRIVATE
         ZpbwManagedBridge.disable()
@@ -603,5 +623,41 @@ object ZeropingTeleport : Module (
 
     override fun getRotForHit(): Vec3 {
         return Vec3.ZERO
+    }
+}
+
+private class ZpcmServerPingGap {
+    private var lastPingAt: Long? = null
+    private var recoveryStartedAt: Long? = null
+
+    // Ping arrives on Netty; prediction and world lifecycle events run on the client thread.
+    @Synchronized
+    fun recordPing() {
+        val now = System.nanoTime()
+        val previous = lastPingAt
+        val recovery = recoveryStartedAt
+        if (previous != null && now - previous >= PING_GAP_NS) {
+            recoveryStartedAt = now
+        } else if (recovery != null && now - recovery >= RECOVERY_SPAN_NS) {
+            recoveryStartedAt = null
+        }
+        lastPingAt = now
+    }
+
+    @Synchronized
+    fun isStalled(): Boolean {
+        val previous = lastPingAt ?: return false
+        return recoveryStartedAt != null || System.nanoTime() - previous >= PING_GAP_NS
+    }
+
+    @Synchronized
+    fun reset() {
+        lastPingAt = null
+        recoveryStartedAt = null
+    }
+
+    private companion object {
+        const val PING_GAP_NS = 500_000_000L
+        const val RECOVERY_SPAN_NS = 200_000_000L
     }
 }
